@@ -46,11 +46,31 @@ Without Docker, `run.py` stops before running anything. To run anyway, as
 `AIEVAL_ALLOW_UNISOLATED=1`) -- only on cases you have read. `pytest` opts in
 by itself (`tests/conftest.py`), so the test suite runs without Docker.
 
-For live runs, add a key (the file is git-ignored):
+For live runs, add a key (the file is git-ignored). `Engine/.env` works too;
+this folder's `.env` wins when both have one:
 
 ```bash
 echo 'ANTHROPIC_API_KEY=sk-ant-...' > .env
 ```
+
+On Windows, use `.venv\Scripts\python` wherever this README says
+`.venv/bin/python`.
+
+## In the VS Code extension
+
+The extension runs `analyze.py` on the open file, and falls back to the v0
+engine (`../Engine/fixer.py`) when this exits non-zero or writes no readable
+report:
+
+```bash
+.venv/bin/python analyze.py path/to/file.py            # what the extension runs
+.venv/bin/python analyze.py path/to/file.py --offline  # no API calls
+```
+
+It writes `output/<name>_report_<stamp>.txt` in the A-E format the extension
+parses. A user's file has no tests, so its fix is reported as NOT VERIFIED
+(checked for syntax, added code and a re-scan only) and never auto-applied.
+Docker is not needed for this until generated tests exist.
 
 ## How to run
 

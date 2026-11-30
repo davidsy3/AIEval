@@ -57,6 +57,18 @@ def test_the_retry_loop_stops_at_the_limit(tmp_path):
     assert result.decision.action == "propose_to_human"
 
 
+def test_without_functional_tests_a_fix_is_not_retried(tmp_path):
+    """No tests means no attempt can pass: retrying is just paying for repair again."""
+    case = make_case(tmp_path, code=VULNERABLE_APP, with_functional=False, with_security=False)
+    llm = FakeLLM(lambda system, user: REAL if "FINDING TO JUDGE" in user
+                  else fix_report(FIXED_APP))
+    result = run_case(case, llm, Config())
+    assert len(result.fixes) == 1
+    assert result.decision.action == "propose_to_human"
+    assert "no functional tests, so the fix is not verified" in result.decision.reason
+    assert "produced no result" not in result.final_safety.feedback_for_repair
+
+
 def test_everything_cleared_in_triage_means_no_repair(tmp_path):
     case = make_case(tmp_path, code=VULNERABLE_APP)
     # Stage 2 judges a file's findings in one batched call, so a reply that

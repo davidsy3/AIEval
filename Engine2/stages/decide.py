@@ -139,7 +139,9 @@ def decide(case: Case,
         blockers.append(f"{len(safety.regressions)} functional test(s) regressed")
     if safety.decoy_breaks:
         blockers.append(f"{len(safety.decoy_breaks)} previously-safe test(s) broken")
-    if not safety.functional_after.passed:
+    if not case.has_functional_tests:
+        blockers.append("no functional tests, so the fix is not verified")
+    elif not safety.functional_after.passed:
         blockers.append("functional tests do not pass")
     if not safety.vuln_gone:
         blockers.append("the vulnerability is still reported")

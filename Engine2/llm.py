@@ -47,6 +47,9 @@ except ImportError:                 # offline runs do not need the SDK
     anthropic = None
 
 ENV_FILE = Path(__file__).resolve().parent / ".env"
+# The extension's v0 engine keeps its key here; read it too, so one key serves
+# both engines. Engine2's own .env wins when both set a variable.
+V0_ENV_FILE = Path(__file__).resolve().parent.parent / "Engine" / ".env"
 
 
 def _load_env_file(path: Path = ENV_FILE) -> None:
@@ -118,9 +121,16 @@ class AnthropicLLM(LLM):
         return "".join(block.text for block in message.content if block.type == "text")
 
 
+def api_key_configured() -> bool:
+    """Load Engine2/.env, then Engine/.env, and say whether a key is now set."""
+    _load_env_file(ENV_FILE)
+    _load_env_file(V0_ENV_FILE)
+    return bool(os.environ.get("ANTHROPIC_API_KEY"))
+
+
 def build_llm(cfg: Config = CONFIG) -> LLM:
     """OfflineLLM when --offline was passed or no key is configured, else AnthropicLLM."""
-    _load_env_file()
+    api_key_configured()
     if cfg.offline:
         return OfflineLLM(cfg)
     if not os.environ.get("ANTHROPIC_API_KEY"):
@@ -192,7 +202,7 @@ def preflight(llm: LLM) -> None:
             "  - 'invalid x-api-key' means the key is not recognised. An API key\n"
             "    starts with 'sk-ant-api03-' and comes from console.anthropic.com\n"
             "    (Settings > API keys). A 'sk-ant-usr-' token is not an API key.\n"
-            "  - Put it in engine2/.env as ANTHROPIC_API_KEY=...\n"
+            "  - Put it in Engine2/.env (or Engine/.env) as ANTHROPIC_API_KEY=...\n"
             "  - Or run with --offline, which needs no key at all."
         ) from error
 

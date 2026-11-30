@@ -11,5 +11,6 @@ Engine/.env
 Engine2/.venv
 Engine2/.env
 Engine2/results/
+Engine2/output/
 
 .vibe-wise/
