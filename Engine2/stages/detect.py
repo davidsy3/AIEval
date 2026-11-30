@@ -1026,7 +1026,7 @@ def detect_tree(root: Path | str, cfg: Config = CONFIG) -> list[Finding]:
             code = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        relative = path.name if path == root else str(path.relative_to(root))
+        relative = path.name if path == root else path.relative_to(root).as_posix()
         findings += detect_code(code, relative, cfg)
     return findings
 

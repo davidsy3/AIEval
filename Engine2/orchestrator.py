@@ -79,6 +79,10 @@ def run_case(case: Case, llm: LLM, cfg: Config = CONFIG) -> CaseResult:
 
             if safety.ok:
                 break
+            # Without tests (a user's file) nothing can ever pass, so a retry
+            # only helps when stage 4 rejected something repair can act on.
+            if not case.has_functional_tests and safety.syntax_ok and not safety.disallowed:
+                break
             feedback = safety.feedback_for_repair
 
             # In offline mode repair cannot change its answer, so retrying is

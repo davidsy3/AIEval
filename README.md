@@ -42,6 +42,20 @@ After the suggested fix is applied, the framework will analyze the code again an
    npm run watch
    ```
 
+3. Set up the Python engines. The extension runs **Engine v2** (`Engine2/analyze.py`)
+   and falls back to **Engine v0** (`Engine/fixer.py`) when v2 cannot run; the panel
+   says which engine produced the results. Each needs its own virtual environment
+   (Python 3.10 or newer):
+
+   ```bash
+   # Windows: use .venv\Scripts\pip instead of .venv/bin/pip
+   cd Engine2 && python -m venv .venv && .venv/bin/pip install -r requirements.txt && cd ..
+   cd Engine && python -m venv .venv && .venv/bin/pip install -r requirements.txt && cd ..
+   ```
+
+   Put your key in `Engine/.env` as `ANTHROPIC_API_KEY=...` (see `Engine/.env.example`);
+   both engines read it. Without a key, both run offline checks and propose no fixes.
+
 ### Launching the Extension
 
 1. Open this folder in Visual Studio Code.

@@ -502,8 +502,12 @@ def _syntax_ok(code: str) -> tuple[bool, str]:
         return False, f"{error.msg} at line {error.lineno}"
 
 
-def _feedback(result: SafetyResult, syntax_error: str = "") -> str:
-    """The text handed back to stage 3 for its next attempt. Facts only."""
+def _feedback(result: SafetyResult, syntax_error: str = "", has_tests: bool = True) -> str:
+    """The text handed back to stage 3 for its next attempt. Facts only.
+
+    `has_tests` is False for a file that ships no test_functional.py (a user's
+    file from the extension): no tests ran, and that is not the fix's fault.
+    """
     parts: list[str] = []
     if syntax_error:
         parts.append(f"Your fixed file does not parse: SyntaxError: {syntax_error}. "
@@ -513,7 +517,7 @@ def _feedback(result: SafetyResult, syntax_error: str = "") -> str:
                      "vulnerabilities does not need: " + ", ".join(result.disallowed)
                      + ". Change only what the fix requires; new imports are limited "
                      "to " + ", ".join(sorted(FIX_MAY_IMPORT)) + ".")
-    if result.applied and not result.functional_after.ran:
+    if has_tests and result.applied and not result.functional_after.ran:
         parts.append("The functional tests produced no result on your fix: pytest "
                      "did not finish or wrote no report (did the module exit or "
                      "crash the process on import?).")
@@ -649,7 +653,7 @@ def verify(case: Case, fix: Fix, cfg: Config = CONFIG) -> SafetyResult:
     result.vuln_gone = (result.security_verdict if result.security_verdict is not None
                         else result.rescan_clear)
 
-    result.feedback_for_repair = _feedback(result)
+    result.feedback_for_repair = _feedback(result, has_tests=case.has_functional_tests)
     if rescan_error:
         result.feedback_for_repair = "\n\n".join(
             p for p in (result.feedback_for_repair, f"(re-scan failed: {rescan_error})") if p)

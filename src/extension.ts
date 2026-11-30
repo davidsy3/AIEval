@@ -128,16 +128,6 @@ async function analyzeForVulnerabilities(context: vscode.ExtensionContext) {
 		vscode.window.showWarningMessage('AI Evaluator: Save the file before analyzing - results reflect the file on disk.');
 	}
 
-	const engineDir = path.join(context.extensionPath, 'Engine');
-	const fixerScript = path.join(engineDir, 'fixer.py');
-
-	if (!fs.existsSync(fixerScript)) {
-		fail(`Could not find fixer.py at ${fixerScript}`);
-		vscode.window.showErrorMessage(`AI Evaluator: Could not find fixer.py at ${fixerScript}`);
-		return;
-	}
-
-	const pythonPath = resolvePythonExecutable(engineDir);
 	const filePath = document.uri.fsPath;
 
 	state = { busy: true, file: path.basename(filePath), analyzedFile: path.basename(filePath), analyzedPath: filePath, note: document.isDirty ? 'Results reflect the saved file on disk; unsaved changes were not analyzed.' : undefined };
@@ -147,8 +137,6 @@ async function analyzeForVulnerabilities(context: vscode.ExtensionContext) {
 
 	outputChannel.clear();
 
-	outputChannel.appendLine(`Running fixer.py on ${filePath}\n`);
-
 	try {
 		await vscode.window.withProgress(
 			{
@@ -156,75 +144,28 @@ async function analyzeForVulnerabilities(context: vscode.ExtensionContext) {
 				title: 'AI Evaluator: Analyzing for vulnerabilities...',
 				cancellable: false,
 			},
-			() =>
-				new Promise<void>((resolve) => {
-					// The engine reads the file on disk; keep that version so a fix is never applied over later edits.
-					const original = fs.readFileSync(filePath, 'utf8');
-					const proc = spawn(pythonPath, ['fixer.py', filePath], { cwd: engineDir });
-
-					let stderr = '';
-					let failed = false;
-					proc.stdout.on('data', (chunk: Buffer) => outputChannel.append(chunk.toString()));
-					proc.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); outputChannel.append(chunk.toString()); });
-
-					proc.on('error', (err) => {
-						failed = true;
-						fail(`Failed to run fixer.py (${err.message}). See Engine/README.md for setup.`, 'Analysis failed');
-						outputChannel.appendLine(`\n[error] Failed to start fixer.py: ${err.message}`);
-						vscode.window.showErrorMessage(
-							`AI Evaluator: Failed to run fixer.py (${err.message}). See Engine/README.md for setup.`
-						);
-						resolve();
-					});
-
-					proc.on('close', (code) => {
-						if (failed) { resolve(); return; }
-						if (code === 0) {
-							try {
-								// Read the report the engine already saves, avoiding its echoed source code.
-								const reportPath = /^\[saved\] Report: (.+)$/m.exec(stderr)?.[1].trim();
-								if (!reportPath || !samePath(path.dirname(path.resolve(reportPath)), path.join(engineDir, 'output')) || stderr.includes('[warning]')) {
-									throw new Error('The Python analysis engine returned an invalid or incomplete report. See the output panel for details.');
-								}
-								const report = fs.readFileSync(reportPath, 'utf8');
-								state.findings = parseFindings(report, path.basename(filePath));
-								showDiagnostics(document, state.findings);
-								// Offer the engine's fixed file for the analyzed file only; the user decides whether to apply it.
-								const fixedPath = /^\[saved\] Fixed code: (.+)$/m.exec(stderr)?.[1].trim();
-								if (fixedPath && state.findings.length) {
-									if (samePath(path.dirname(path.resolve(fixedPath)), path.join(engineDir, 'output')) && !stderr.includes('[notice] Line tags leaked')) {
-										pendingFix = { path: filePath, original, fixedPath, hunks: [], decisions: new Map() };
-										refreshChanges(fs.readFileSync(fixedPath, 'utf8'));
-										if (pendingFix.hunks.length) {
-											state.risk = parseCompatibilityRisk(report);
-										} else {
-											pendingFix = undefined;
-											state.note = [state.note, 'The suggested fix does not change the file.'].filter(Boolean).join(' ');
-										}
-									} else {
-										state.note = [state.note, 'The suggested fix could not be verified, so it cannot be applied automatically.'].filter(Boolean).join(' ');
-									}
-								}
-								const mode = /^\[mode\] (.+)$/m.exec(stderr)?.[1];
-								if (mode) { state.note = [state.note, mode].filter(Boolean).join(' '); }
-							} catch (error) {
-								fail(error instanceof Error ? error.message : String(error), 'Analysis failed');
-								resolve(); return;
-							}
-							vscode.window.showInformationMessage('AI Evaluator: Analysis complete. See the AI Evaluator Webview.');
-						} else {
-							let message = `The Python analysis engine exited with code ${code}. Open View > Output and select AI Evaluator for details.`;
-							if (/ModuleNotFoundError/.test(stderr)) {
-								message = 'Python engine dependencies are missing. Create Engine/.venv and install Engine/requirements.txt using that environment. See Engine/README.md for setup.';
-							} else if (/ANTHROPIC_API_KEY is not set|Invalid or missing API key|AuthenticationError/.test(stderr)) {
-								message = 'An Anthropic API key is missing or invalid. Copy Engine/.env.example to Engine/.env and set ANTHROPIC_API_KEY to your key, then analyze again.';
-							}
-							fail(message, 'Analysis failed');
-							vscode.window.showErrorMessage(`AI Evaluator: fixer.py exited with code ${code}. See the output panel for details.`);
-						}
-						resolve();
-					});
-				})
+			async (progress) => {
+				// The engine reads the file on disk; keep that version so a fix is never applied over later edits.
+				const original = fs.readFileSync(filePath, 'utf8');
+				// Engine v2 first; Engine v0 only when v2 cannot produce a usable report.
+				let failure = '';
+				for (const engine of engines(context)) {
+					progress.report({ message: engine.label });
+					try {
+						const stderr = await runEngine(engine, filePath);
+						loadResults(engine, stderr, document, original, failure && `${failure} These results are from ${engine.label}.`);
+						vscode.window.showInformationMessage('AI Evaluator: Analysis complete. See the AI Evaluator Webview.');
+						return;
+					} catch (error) {
+						const message = error instanceof Error ? error.message : String(error);
+						pendingFix = undefined;
+						outputChannel.appendLine(`\n[fallback] ${engine.label} failed: ${message}\n`);
+						failure = [failure, `${engine.label} could not run: ${message}`].filter(Boolean).join(' ');
+					}
+				}
+				fail(failure, 'Analysis failed');
+				vscode.window.showErrorMessage('AI Evaluator: Analysis failed. See the output panel for details.');
+			}
 		);
 	} catch (error) {
 		fail(error instanceof Error ? error.message : String(error), 'Analysis failed');
@@ -232,6 +173,76 @@ async function analyzeForVulnerabilities(context: vscode.ExtensionContext) {
 		state.busy = false;
 		publish();
 	}
+}
+
+interface Engine { label: string; dir: string; script: string }
+
+// In the order they are tried.
+function engines(context: vscode.ExtensionContext): Engine[] {
+	return [
+		{ label: 'Engine v2', dir: path.join(context.extensionPath, 'Engine2'), script: 'analyze.py' },
+		{ label: 'Engine v0', dir: path.join(context.extensionPath, 'Engine'), script: 'fixer.py' },
+	];
+}
+
+// Run one engine on the file. Resolves with its stderr on success; rejects with a user-facing reason.
+function runEngine(engine: Engine, filePath: string): Promise<string> {
+	return new Promise((resolve, reject) => {
+		if (!fs.existsSync(path.join(engine.dir, engine.script))) {
+			reject(new Error(`Could not find ${engine.script} in ${engine.dir}.`));
+			return;
+		}
+		outputChannel.appendLine(`Running ${engine.label} (${engine.script}) on ${filePath}\n`);
+		const proc = spawn(resolvePythonExecutable(engine.dir), [engine.script, filePath], { cwd: engine.dir });
+		let stderr = '';
+		proc.stdout.on('data', (chunk: Buffer) => outputChannel.append(chunk.toString()));
+		proc.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); outputChannel.append(chunk.toString()); });
+		proc.on('error', (err) => reject(new Error(`Failed to start ${engine.script} (${err.message}).`)));
+		proc.on('close', (code) => {
+			if (code === 0) { resolve(stderr); return; }
+			const dir = path.basename(engine.dir);
+			if (/ModuleNotFoundError/.test(stderr)) {
+				reject(new Error(`Python dependencies are missing. Create ${dir}/.venv and install ${dir}/requirements.txt using that environment.`));
+			} else if (/ANTHROPIC_API_KEY is not set|Invalid or missing API key|AuthenticationError|PREFLIGHT FAILED/.test(stderr)) {
+				reject(new Error('An Anthropic API key is missing or invalid. Copy Engine/.env.example to Engine/.env and set ANTHROPIC_API_KEY to your key.'));
+			} else {
+				reject(new Error(`${engine.script} exited with code ${code}. Open View > Output and select AI Evaluator for details.`));
+			}
+		});
+	});
+}
+
+// Read the report (and fixed file) an engine saved. Throws, changing nothing, if the report is unusable.
+function loadResults(engine: Engine, stderr: string, document: vscode.TextDocument, original: string, fallbackNote: string) {
+	const filePath = document.uri.fsPath;
+	const outputDir = path.join(engine.dir, 'output');
+	// Read the report the engine already saves, avoiding its echoed source code.
+	const reportPath = /^\[saved\] Report: (.+)$/m.exec(stderr)?.[1].trim();
+	if (!reportPath || !samePath(path.dirname(path.resolve(reportPath)), outputDir) || stderr.includes('[warning]')) {
+		throw new Error('The Python analysis engine returned an invalid or incomplete report. See the output panel for details.');
+	}
+	const report = fs.readFileSync(reportPath, 'utf8');
+	state.findings = parseFindings(report, path.basename(filePath));
+	showDiagnostics(document, state.findings);
+	state.note = [state.note, fallbackNote].filter(Boolean).join(' ') || undefined;
+	// Offer the engine's fixed file for the analyzed file only; the user decides whether to apply it.
+	const fixedPath = /^\[saved\] Fixed code: (.+)$/m.exec(stderr)?.[1].trim();
+	if (fixedPath && state.findings.length) {
+		if (samePath(path.dirname(path.resolve(fixedPath)), outputDir) && !stderr.includes('[notice] Line tags leaked')) {
+			pendingFix = { path: filePath, original, fixedPath, hunks: [], decisions: new Map() };
+			refreshChanges(fs.readFileSync(fixedPath, 'utf8'));
+			if (pendingFix.hunks.length) {
+				state.risk = parseCompatibilityRisk(report);
+			} else {
+				pendingFix = undefined;
+				state.note = [state.note, 'The suggested fix does not change the file.'].filter(Boolean).join(' ');
+			}
+		} else {
+			state.note = [state.note, 'The suggested fix could not be verified, so it cannot be applied automatically.'].filter(Boolean).join(' ');
+		}
+	}
+	const mode = /^\[mode\] (.+)$/m.exec(stderr)?.[1];
+	if (mode) { state.note = [state.note, mode].filter(Boolean).join(' '); }
 }
 
 // Split the suggested code into individual changes, keeping decisions for changes that are still present.
